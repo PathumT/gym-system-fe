@@ -1,0 +1,52 @@
+﻿.memberships-page { display: grid; grid-template-columns: minmax(0,1fr); gap: 1.25rem; }
+.membership-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-block: .8rem .25rem; }
+.membership-heading h1, .membership-start h2, .enrol-picker h2 { margin: 0; }
+.membership-heading p { margin: .55rem 0 0; line-height: 1.55; }
+.membership-start.panel { padding: 0; display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; }
+.membership-intro, .membership-start ol { margin: 0; padding: clamp(1.5rem, 3vw, 3.25rem); }
+.membership-intro { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; background: linear-gradient(125deg,var(--accent-soft),transparent 95%); }
+.membership-intro h2 { font-size: clamp(1.35rem, 2vw, 1.8rem); letter-spacing: -.035em; }
+.membership-intro p { line-height: 1.65; max-width: 46ch; color: var(--text); margin: .8rem 0 1.5rem; }
+.membership-start ol { list-style: none; display: grid; gap: 1.35rem; }
+.membership-start li { display: flex; align-items: flex-start; gap: 1rem; }
+.membership-start li svg { color: var(--accent-text); flex: none; width: 1.25rem; height: 1.25rem; }
+.membership-start li span, .membership-records small { display: block; margin-top: .25rem; line-height: 1.5; font-size: .875rem; color: var(--muted); }
+.membership-views { display: flex; gap: .3rem; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: .65rem; }
+.membership-views .button { color: var(--muted); font-size: .9rem; }
+.membership-views [aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); font-weight: 650; }
+.membership-empty { display: grid; place-items: center; gap: 1rem; padding: 3rem 1rem; }
+.membership-empty svg { color: var(--muted); }
+.membership-editor { scroll-margin-top: 6rem; outline: none; }
+.membership-editor .staff-form, .enrol-picker { max-width: 52rem; }
+.membership-editor form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.membership-editor form > :is(p,button,.actions,label:has(textarea)) { grid-column: 1 / -1; }
+.membership-editor form label { align-content: start; }
+.enrol-picker { display: grid; gap: 1rem; }
+.enrol-picker label { position: relative; }
+.enrol-picker label svg { position: absolute; left: .9rem; top: .85rem; color: var(--muted); }
+.enrol-picker input { padding-left: 2.5rem; }
+.enrol-choices { display: grid; gap: .3rem; max-height: 22rem; overflow: auto; }
+.enrol-choices button { text-align: left; border-bottom: 1px solid var(--border); }
+.enrol-choices span { margin-left: auto; color: var(--muted); font-size: .85rem; }
+.enrol-picker > a { color: var(--accent-text); justify-self: start; }
+.membership-records td { font-size: .92rem; }
+.membership-records td a { font-weight: 650; }
+.membership-records .member-status[data-status=expiring] { color: var(--warning-text); background: var(--warning-surface); }
+.membership-records .member-status[data-status=expired] { color: var(--destructive-text); background: var(--destructive-surface); }
+.membership-records .actions { max-width: 21rem; margin-left: auto; }
+@media (max-width: 900px) {
+  .membership-start.panel { grid-template-columns: 1fr; }
+  .membership-records table, .membership-records tbody { display: block; min-width: 0; }
+  .membership-records thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .membership-records tbody tr { display: grid; gap: .7rem; padding: 1rem; }
+  .membership-records tbody tr + tr { border-top: 1px solid var(--border); }
+  .membership-records tbody tr td { padding: 0; border: 0; overflow-wrap: anywhere; }
+  .membership-records td[data-label] { display: flex; gap: 1rem; justify-content: space-between; }
+  .membership-records td[data-label]::before { content: attr(data-label); color: var(--muted); }
+  .membership-records td:last-child > .actions { justify-content: start; margin-left: 0; }
+}
+@media (max-width: 620px) {
+  .membership-editor form { grid-template-columns: minmax(0,1fr); }
+  .membership-views .button { padding: .45rem .6rem; }
+  .enrol-choices button { flex-wrap: wrap; }
+}
