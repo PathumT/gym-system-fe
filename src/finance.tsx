@@ -1,9 +1,22 @@
+import { Guide, NoMatches } from './components/guide';
+import { CalendarClock, Check, ChevronRight, CreditCard, Layers, Plus, Search, UserPlus } from 'lucide-react';
+import './memberships.css';
+import { RowEdit, RowDelete } from './components/ui/row-actions';
+import { useWriteMutation } from './use-write-mutation';
+import { RecordUnavailable } from './components/record-unavailable';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { api } from './config';
-import { displayDate, useBusinessDefaults } from './api-ui';
+import { displayDate, useBusinessDefaults, usePages } from './api-ui';
+import { TableContainer, Table, TableCaption, TableHeader, TableRow, TableHead, TableBody, TableCell } from './components/ui/table';
+import { Textarea } from './components/ui/textarea';
+import { NativeSelect } from './components/ui/native-select';
+import { Input } from './components/ui/input';
+import { Card } from './components/ui/card';
+import { Button } from './components/ui/button';
+import { Badge } from './components/ui/badge';
 
 const appCurrency = import.meta.env.VITE_DEFAULT_CURRENCY || 'LKR';
 const methods: Record<string, string> = { cash: 'Cash', bankTransfer: 'Bank transfer', card: 'Card', online: 'Online payment', other: 'Other' };
@@ -11,6 +24,19 @@ const money = (amount: number, currency = appCurrency) => {
   const formatter = new Intl.NumberFormat(undefined, { style: 'currency', currency });
   return formatter.format(amount / 10 ** (formatter.resolvedOptions().maximumFractionDigits ?? 2));
 };
+
+function currencyScale(currency: string) {
+  const digits = new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  return 10 ** digits;
+}
+
+function AmountField({ label, name, currency, value, max = 100000000, positive = false }: {
+  label: string; name: string; currency: string; value: number; max?: number; positive?: boolean;
+}) {
+  const scale = currencyScale(currency);
+  return <label>{label} ({currency})<Input name={name} type="number" inputMode="decimal"
+    step={1 / scale} min={positive ? 1 / scale : 0} max={max / scale} defaultValue={value / scale} required /></label>;
+}
 
 type Page<T> = { data: T[]; pagination: { nextCursor: string | null } };
 type Plan = {
@@ -37,7 +63,7 @@ function errorText(error: unknown) {
 }
 
 function More({ more, pending, onClick }: { more?: boolean; pending: boolean; onClick: () => void }) {
-  return more ? <button type="button" className="pagination" disabled={pending} onClick={onClick}>{pending ? 'Loading…' : 'Load more'}</button> : null;
+  return more ? <Button variant="outline" type="button" className="pagination" disabled={pending} onClick={onClick}>{pending ? 'Loading…' : 'Load more'}</Button> : null;
 }
 
 export function usePlans(active?: boolean, enabled = true) {
@@ -50,18 +76,19 @@ export function usePlans(active?: boolean, enabled = true) {
   });
 }
 
-function PlanFields({ plan, close }: { plan?: Plan; close: () => void }) {
+function PlanFields({ plan, close, saved = close }: { plan?: Plan; close: () => void; saved?: () => void }) {
   const cache = useQueryClient();
   const defaults = useBusinessDefaults();
   const categories = useQuery({
     queryKey: ['payment-categories'],
     queryFn: async () => (await api.get<{ data: { id: string; name: string; isActive: boolean }[] }>('/payment-categories')).data.data,
   });
-  const save = useMutation({
+  const save = useWriteMutation({
+    successMessage: plan ? 'Membership plan updated.' : 'Membership plan created.',
     mutationFn: (input: Record<string, unknown>) => plan ? api.patch(`/membership-plans/${plan.id}`, input) : api.post('/membership-plans', input),
     onSuccess: () => {
       void cache.invalidateQueries({ queryKey: ['membership-plans'] });
-      close();
+      saved();
     },
   });
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -69,37 +96,41 @@ function PlanFields({ plan, close }: { plan?: Plan; close: () => void }) {
     if (save.isPending) return;
     const values = new FormData(event.currentTarget);
     const text = (name: string) => String(values.get(name) ?? '').trim();
+    const minor = (key: string) => Math.round(Number(text(key)) * currencyScale(defaults.currency));
     save.mutate({
       name: text('name'), paymentCategoryId: text('paymentCategoryId'),
-      feeMinor: Number(text('feeMinor')), registrationFeeMinor: Number(text('registrationFeeMinor')),
-      discountMinor: Number(text('discountMinor')), graceDays: Number(text('graceDays')),
+      feeMinor: minor('feeMinor'), registrationFeeMinor: minor('registrationFeeMinor'),
+      discountMinor: minor('discountMinor'), graceDays: Number(text('graceDays')),
       description: text('description'), facilities: text('facilities').split('\n').map((line) => line.trim()).filter(Boolean),
     });
   }
-  return <section className="panel staff-form">
+  return <Card as="section" className="staff-form">
     <h2>{plan ? 'Edit plan' : 'Create plan'}</h2>
     {categories.isError ? <p role="alert">{errorText(categories.error)}</p> : categories.isPending ? <p role="status">Loading categories…</p> :
+      !categories.data.some((category) => category.isActive || category.id === plan?.paymentCategoryId) ?
+        <><p>Create a payment category to set the plan duration first.</p>
+          <div className="actions"><Button asChild><Link to="/payment-categories">Payment categories</Link></Button>
+          <Button variant="outline" onClick={close}>Back</Button></div></> :
       <form onSubmit={submit}>
-        <label>Plan name *<input name="name" maxLength={100} defaultValue={plan?.name} required /></label>
-        <label>Payment category *<select name="paymentCategoryId" defaultValue={plan?.paymentCategoryId ?? ''} required>
+        <label>Plan name *<Input name="name" maxLength={100} defaultValue={plan?.name} required /></label>
+        <label>Payment category *<NativeSelect name="paymentCategoryId" defaultValue={plan?.paymentCategoryId ?? ''} required>
           <option value="">Select category</option>
           {categories.data.filter(({ id, isActive }) => isActive || id === plan?.paymentCategoryId)
             .map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select></label>
-        <p>Enter fees and discounts in {defaults.currency} minor units. {money(100, defaults.currency)} equals 100 minor units.</p>
-        <label>Membership fee *<input type="number" name="feeMinor" defaultValue={plan?.feeMinor ?? 0} min={0} max={100000000} required /></label>
-        <label>Registration fee *<input type="number" name="registrationFeeMinor" defaultValue={plan?.registrationFeeMinor ?? defaults.registrationFeeMinor} min={0} max={100000000} required /></label>
-        <label>Discount<input type="number" name="discountMinor" defaultValue={plan?.discountMinor ?? 0} min={0} max={100000000} /></label>
-        <label>Grace period (days)<input type="number" name="graceDays" defaultValue={plan?.graceDays ?? 0} min={0} max={365} /></label>
-        <label>Description<textarea name="description" maxLength={1000} defaultValue={plan?.description} /></label>
-        <label>Facilities (one per line)<textarea name="facilities" maxLength={3000} defaultValue={plan?.facilities?.join('\n')} /></label>
+        </NativeSelect></label>
+        <AmountField label="Membership fee" name="feeMinor" currency={defaults.currency} value={plan?.feeMinor ?? 0} />
+        <AmountField label="Registration fee" name="registrationFeeMinor" currency={defaults.currency} value={plan?.registrationFeeMinor ?? defaults.registrationFeeMinor} />
+        <AmountField label="Discount" name="discountMinor" currency={defaults.currency} value={plan?.discountMinor ?? 0} />
+        <label>Grace period (days)<Input type="number" name="graceDays" defaultValue={plan?.graceDays ?? 0} min={0} max={365} /></label>
+        <label>Description<Textarea name="description" maxLength={1000} defaultValue={plan?.description} /></label>
+        <label>Facilities (one per line)<Textarea name="facilities" maxLength={3000} defaultValue={plan?.facilities?.join('\n')} /></label>
         {save.isError && <p role="alert">{errorText(save.error)}</p>}
         <div className="actions">
-          <button className="primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save plan'}</button>
-          <button type="button" disabled={save.isPending} onClick={close}>Cancel</button>
+          <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save plan'}</Button>
+          <Button variant="outline" type="button" disabled={save.isPending} onClick={close}>Cancel</Button>
         </div>
       </form>}
-  </section>;
+  </Card>;
 }
 
 export function MembershipPlans({ admin }: { admin: boolean }) {
@@ -107,45 +138,80 @@ export function MembershipPlans({ admin }: { admin: boolean }) {
   const cache = useQueryClient();
   const plans = usePlans();
   const [editing, setEditing] = useState<Plan | 'new'>();
-  const archive = useMutation({
+  const archive = useWriteMutation({
+    successMessage: (row) => row.isActive ? 'Membership plan archived.' : 'Membership plan restored.',
     mutationFn: (plan: Plan) => plan.isActive ? api.delete(`/membership-plans/${plan.id}`)
       : api.patch(`/membership-plans/${plan.id}`, { isActive: true }),
     onSuccess: () => { void cache.invalidateQueries({ queryKey: ['membership-plans'] }); },
   });
   const rows = plans.data?.pages.flatMap((page) => page.data) ?? [];
   return <main className="content">
-    <div className="page-heading"><h1>Membership Plans</h1>{admin && <button className="primary" onClick={() => setEditing('new')}>Add plan</button>}</div>
+    <div className="page-heading"><h1>Membership Plans</h1>{admin && <Button onClick={() => setEditing('new')}>Add plan</Button>}</div>
+    <p>Set the price and duration for each plan. <Link to="/memberships">Go to Memberships</Link> to assign a plan to a member.</p>
     {editing && <PlanFields key={editing === 'new' ? 'new' : editing.id} plan={editing === 'new' ? undefined : editing} close={() => setEditing(undefined)} />}
     {(plans.isError || archive.isError) && <p role="alert">{errorText(plans.error ?? archive.error)}</p>}
     {plans.isPending && <p role="status">Loading plans…</p>}
-    {plans.isSuccess && !rows.length && <p>No membership plans are available.</p>}
-    {rows.length > 0 && <div className="table-wrap"><table>
-      <caption className="sr-only">Membership plans</caption>
-      <thead><tr><th>Plan</th><th>Duration</th><th>Membership fee</th><th>Status</th>{admin && <th>Actions</th>}</tr></thead>
-      <tbody>{rows.map((plan) => <tr key={plan.id}>
-        <td>{plan.name}</td><td>{plan.durationValue} {plan.durationUnit}</td><td>{money(plan.feeMinor, currency)}</td><td>{plan.isActive ? 'Active' : 'Archived'}</td>
-        {admin && <td><div className="actions">
-          <button onClick={() => setEditing(plan)}>Edit</button>
-          <button disabled={archive.isPending} onClick={() => {
-            if (!plan.isActive || window.confirm(`Archive ${plan.name}?`)) archive.mutate(plan);
-          }}>{plan.isActive ? 'Archive' : 'Restore'}</button>
-        </div></td>}
-      </tr>)}</tbody>
-    </table></div>}
+    {plans.isSuccess && !rows.length && !editing && <Guide title="Create a package for your members" link={['/payment-categories', 'Payment categories']}>Set up a payment category such as Monthly, then choose Add plan to enter the fee and included facilities.</Guide>}
+    {rows.length > 0 && <TableContainer><Table>
+      <TableCaption className="sr-only">Membership plans</TableCaption>
+      <TableHeader><TableRow><TableHead>Plan</TableHead><TableHead>Duration</TableHead><TableHead>Membership fee</TableHead><TableHead>Status</TableHead>{admin && <TableHead>Actions</TableHead>}</TableRow></TableHeader>
+      <TableBody>{rows.map((plan) => <TableRow key={plan.id}>
+        <TableCell>{plan.name}</TableCell><TableCell>{plan.durationValue} {plan.durationUnit}</TableCell><TableCell>{money(plan.feeMinor, currency)}</TableCell>
+        <TableCell><Badge data-status={plan.isActive ? 'active' : 'archived'}>{plan.isActive ? 'Active' : 'Archived'}</Badge></TableCell>
+        {admin && <TableCell><div className="actions">
+          <RowEdit name={plan.name} onClick={() => setEditing(plan)} />
+          {plan.isActive
+            ? <RowDelete name={plan.name}
+                description="The plan will move to Archived. You can restore it later."
+                disabled={archive.isPending} onConfirm={() => archive.mutate(plan)} />
+            : <Button variant="outline" disabled={archive.isPending} onClick={() => archive.mutate(plan)}>Restore</Button>}
+        </div></TableCell>}
+      </TableRow>)}</TableBody>
+    </Table></TableContainer>}
     <More more={plans.hasNextPage} pending={plans.isFetchingNextPage} onClick={() => void plans.fetchNextPage()} />
   </main>;
 }
 
-type MembershipAction = { type: 'assign' } | { type: 'renew' | 'cancel' | 'pay' | 'change-plan'; record: Membership };
+type MemberChoice = { id: string; firstName: string; lastName: string; reference: string };
 
-function MembershipForm({ memberId, action, close }: { memberId: string; action: MembershipAction; close: () => void }) {
+function MemberPicker({ choose, close }: { choose: (member: MemberChoice) => void; close: () => void }) {
+  const [term, setTerm] = useState('');
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(term.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [term]);
+  const members = usePages<MemberChoice>('/members', { search, status: 'active' });
+  const rows = members.data?.pages.flatMap((page) => page.data) ?? [];
+  return <Card as="section" className="enrol-picker">
+    <div className="page-heading"><h2>Choose a member</h2><Button variant="outline" onClick={close}>Cancel</Button></div>
+    <label><Search size={17} aria-hidden="true" /><Input type="search" aria-label="Find an active member" placeholder="Name or member ID"
+      maxLength={160} value={term} onChange={(event) => setTerm(event.target.value)} /></label>
+    {search !== term.trim() || members.isPending ? <p role="status">Finding members...</p> :
+      members.isError ? <p role="alert">{errorText(members.error)}</p> :
+      !rows.length ? <p>{search ? 'No active members match your search.' : 'Add or activate a member first.'}</p> :
+      <div className="enrol-choices">{rows.map((member) =>
+        <Button variant="ghost" key={member.id} onClick={() => choose(member)}>
+          <strong>{member.firstName} {member.lastName}</strong><span>{member.reference}</span><ChevronRight size={16} />
+        </Button>)}
+        <More more={members.hasNextPage} pending={members.isFetchingNextPage} onClick={() => void members.fetchNextPage()} />
+      </div>}
+    <Link to="/members/new">Add a new member</Link>
+  </Card>;
+}
+
+type MembershipAction = { type: 'assign'; member?: MemberChoice } | { type: 'renew' | 'cancel' | 'pay' | 'change-plan'; record: Membership };
+
+function MembershipForm({ memberId, action, close, saved }: { memberId: string; action: MembershipAction; close: () => void; saved: () => void }) {
   const { currency, today } = useBusinessDefaults();
   const cache = useQueryClient();
   const plans = usePlans(true);
   const idempotency = useRef<{ value: string; signature: string } | undefined>(undefined);
-  const save = useMutation({
+  const save = useWriteMutation({
+    successMessage: { assign: 'Membership assigned.', renew: 'Membership renewed.', cancel: 'Membership cancelled.', pay: 'Payment recorded.', 'change-plan': 'Membership plan changed.' }[action.type],
     mutationFn: async (input: Record<string, unknown>) => {
       if (action.type === 'assign') {
+        if (!memberId) throw new Error('Select a member');
         await api.post('/memberships', { ...input, memberId });
         return;
       }
@@ -162,7 +228,8 @@ function MembershipForm({ memberId, action, close }: { memberId: string; action:
     onSuccess: () => {
       void cache.invalidateQueries({ queryKey: ['memberships'] });
       void cache.invalidateQueries({ queryKey: ['payments'] });
-      close();
+      void cache.invalidateQueries({ queryKey: ['dashboard'] });
+      saved();
     },
   });
   const formName = { assign: 'Assign membership', renew: 'Renew membership', cancel: 'Cancel membership', pay: 'Record payment', 'change-plan': 'Change plan' }[action.type];
@@ -175,7 +242,7 @@ function MembershipForm({ memberId, action, close }: { memberId: string; action:
     const read = (key: string) => String(values.get(key) ?? '').trim();
     if (action.type === 'cancel') return save.mutate({ reason: read('reason') });
     if (action.type === 'pay') return save.mutate({
-      amountMinor: Number(read('amountMinor')), method: read('method'), paymentDate: read('paymentDate'),
+      amountMinor: Math.round(Number(read('amountMinor')) * currencyScale(action.record.currency)), method: read('method'), paymentDate: read('paymentDate'),
       reference: read('reference'), notes: read('notes'),
     });
     const planId = read('planId');
@@ -183,35 +250,39 @@ function MembershipForm({ memberId, action, close }: { memberId: string; action:
       ...(action.type === 'change-plan' ? { reason: read('reason') } : {}),
     });
   }
-  return <section className="panel staff-form">
+  return <Card as="section" className="staff-form">
     <h2>{formName}</h2>
+    {action.type === 'assign' ? action.member && <p>{action.member.firstName} {action.member.lastName} &middot; {action.member.reference}</p>
+      : <p>{action.record.memberName} &middot; {action.record.memberReference} &middot; {action.record.planName}</p>}
     <form onSubmit={submit}>
       {selectsPlan && <>
-        <label>Plan <select name="planId" defaultValue="" required={action.type !== 'renew'} disabled={plans.isPending}>
+        <label>Plan <NativeSelect name="planId" defaultValue="" required={action.type !== 'renew'} disabled={plans.isPending}>
           <option value="">{action.type === 'renew' ? 'Current plan' : 'Select plan'}</option>
-          {options.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {money(plan.feeMinor, currency)}</option>)}
-        </select></label>
+          {options.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} &middot; {plan.durationValue} {plan.durationUnit} &middot; {money(plan.feeMinor, currency)}</option>)}
+        </NativeSelect></label>
         <More more={plans.hasNextPage} pending={plans.isFetchingNextPage} onClick={() => void plans.fetchNextPage()} />
         {plans.isError && <p role="alert">{errorText(plans.error)}</p>}
-        <label>Start date *<input name="startDate" type="date" defaultValue={today} readOnly={action.type === 'change-plan'} required /></label>
+        {plans.isSuccess && !options.length && <p>No active plans. <Link to="/membership-plans">Create or restore a plan</Link></p>}
+        <label>Start date *<Input name="startDate" type="date" defaultValue={action.type === 'renew' && action.record.endDate > today ? action.record.endDate : today} readOnly={action.type === 'change-plan'} required /></label>
       </>}
-      {action.type === 'cancel' && <label>Cancellation reason *<textarea name="reason" minLength={3} maxLength={300} required /></label>}
-      {action.type === 'change-plan' && <label>Reason for changing plan *<textarea name="reason" minLength={3} maxLength={300} required /></label>}
+      {action.type === 'cancel' && <label>Cancellation reason *<Textarea name="reason" minLength={3} maxLength={300} required /></label>}
+      {action.type === 'change-plan' && <label>Reason for changing plan *<Textarea name="reason" minLength={3} maxLength={300} required /></label>}
       {action.type === 'pay' && <>
         <p>Outstanding {money(action.record.outstandingMinor, action.record.currency)}</p>
-        <label>Amount received (minor units) *<input name="amountMinor" type="number" min={1} max={action.record.outstandingMinor} defaultValue={action.record.outstandingMinor} required /></label>
-        <label>Payment method<select name="method">{Object.entries(methods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <label>Payment date *<input name="paymentDate" type="date" defaultValue={today} max={today} required /></label>
-        <label>Transaction reference<input name="reference" maxLength={120} /></label>
-        <label>Notes<textarea name="notes" maxLength={500} /></label>
+        <AmountField label="Amount received" name="amountMinor" currency={action.record.currency} positive
+          max={action.record.outstandingMinor} value={action.record.outstandingMinor} />
+        <label>Payment method<NativeSelect name="method">{Object.entries(methods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</NativeSelect></label>
+        <label>Payment date *<Input name="paymentDate" type="date" defaultValue={today} max={today} required /></label>
+        <label>Transaction reference<Input name="reference" maxLength={120} /></label>
+        <label>Notes<Textarea name="notes" maxLength={500} /></label>
       </>}
       {save.isError && <p role="alert">{errorText(save.error)}</p>}
       <div className="actions">
-        <button className="primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : formName}</button>
-        <button type="button" disabled={save.isPending} onClick={close}>Back</button>
+        <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Saving…' : formName}</Button>
+        <Button variant="outline" type="button" disabled={save.isPending} onClick={close}>Back</Button>
       </div>
     </form>
-  </section>;
+  </Card>;
 }
 
 export function Memberships({ memberId, canAssign = true }: { memberId?: string; canAssign?: boolean }) {
@@ -227,36 +298,82 @@ export function Memberships({ memberId, canAssign = true }: { memberId?: string;
     getNextPageParam: (page) => page.pagination.nextCursor ?? undefined,
   });
   const rows = records.data?.pages.flatMap((page) => page.data) ?? [];
+  const plans = usePlans(true, !memberId);
+  const [creating, setCreating] = useState(false);
+  const hasPlan = Boolean(plans.data?.pages[0].data.length);
+  const firstVisit = !memberId && records.isSuccess && !rows.length && status === 'all';
+  const editor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (action || creating) editor.current?.focus();
+  }, [action, creating]);
+  const assign = () => setAction({ type: 'assign' });
+  const close = () => setAction(undefined);
   const controls = <>
-    <div className="page-heading"><h2>{memberId ? 'Membership history' : 'Memberships'}</h2>
-      {memberId && canAssign && <button className="primary" onClick={() => setAction({ type: 'assign' })}>Assign membership</button>}
-    </div>
-    {!memberId && <label className="staff-form">Status<select value={status} onChange={(event) => setStatus(event.target.value)}>
-      {['all', 'active', 'expiring', 'expired', 'scheduled', 'cancelled'].map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
-    </select></label>}
-    {action && <MembershipForm key={action.type === 'assign' ? 'assign' : `${action.type}-${action.record.id}`}
-      memberId={action.type === 'assign' ? memberId ?? '' : action.record.memberId} action={action} close={() => setAction(undefined)} />}
-    {records.isPending && <p role="status">Loading memberships…</p>}
-    {records.isError && <p role="alert">{errorText(records.error)}</p>}
-    {records.isSuccess && !rows.length && <p>No memberships match this view.</p>}
-    {rows.length > 0 && <div className="table-wrap"><table>
-      <caption className="sr-only">Membership periods</caption>
-      <thead><tr>{!memberId && <th>Member</th>}<th>Plan</th><th>Start</th><th>Expires</th><th>Status</th><th>Outstanding</th><th>Actions</th></tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.id}>
-        {!memberId && <td><Link to={`/members/${row.memberId}`}>{row.memberName}</Link></td>}
-        <td>{row.planName}</td><td>{displayDate(row.startDate, dateFormat)}</td><td>{displayDate(row.endDate, dateFormat)}</td><td className="role">{row.status}</td>
-        <td>{money(row.outstandingMinor, row.currency)}</td>
-        <td>{row.status !== 'cancelled' && <div className="actions">
-          {row.outstandingMinor > 0 && <button onClick={() => setAction({ type: 'pay', record: row })}>Record payment</button>}
-          <button onClick={() => setAction({ type: 'renew', record: row })}>Renew</button>
-          {['active', 'expiring'].includes(row.status) && <button onClick={() => setAction({ type: 'change-plan', record: row })}>Change plan</button>}
-          <button onClick={() => setAction({ type: 'cancel', record: row })}>Cancel</button>
-        </div>}</td>
-      </tr>)}</tbody>
-    </table></div>}
+    {memberId ? <div className="page-heading"><h2>Membership history</h2>
+      {canAssign && !action && <Button onClick={assign}>Assign membership</Button>}
+    </div> : <header className="membership-heading">
+      <div><h1>Memberships</h1>
+        <p>See who has gym access, when each plan expires and how much each member owes.</p>
+      </div>
+      {!action && !creating && <div className="actions">
+        <Button asChild variant="outline"><Link to="/membership-plans"><Layers size={17} />Manage plans</Link></Button>
+        {!firstVisit && plans.isSuccess && canAssign && (hasPlan
+          ? <Button onClick={assign}><UserPlus size={17} />Assign membership</Button>
+          : <Button onClick={() => setCreating(true)}><Plus size={17} />Create plan</Button>)}
+      </div>}
+    </header>}
+    {!memberId && plans.isError && <p role="alert">{errorText(plans.error)} <Button variant="outline" onClick={() => void plans.refetch()}>Retry plans</Button></p>}
+    {(creating || action) && <div className="membership-editor" ref={editor} tabIndex={-1}>
+      {creating && <PlanFields close={() => setCreating(false)} saved={() => { setCreating(false); assign(); }} />}
+      {action && (action.type === 'assign' && !memberId && !action.member
+        ? <MemberPicker choose={(member) => setAction({ type: 'assign', member })} close={close} />
+        : <MembershipForm memberId={action.type === 'assign' ? memberId ?? action.member?.id ?? '' : action.record.memberId}
+          action={action} close={action.type === 'assign' && action.member ? assign : close}
+          saved={() => { if (action.type === 'assign') setStatus('all'); close(); }} />)}
+    </div>}
+    {!creating && !action && <>
+      {firstVisit && plans.isSuccess && <Card as="section" className="membership-start">
+        <div className="membership-intro">
+          <h2>{hasPlan ? 'Assign your first membership' : 'Start with a membership plan'}</h2>
+          <p>A plan sets the price and duration, such as one month of gym access. Assign it to a member to start their membership.</p>
+          {canAssign && (hasPlan ? <Button onClick={assign}><UserPlus size={18} />Assign membership</Button> :
+            <Button onClick={() => setCreating(true)}><Plus size={18} />Create plan</Button>)}
+        </div>
+        <ol>
+          <li>{hasPlan ? <Check /> : <Layers />}<div><strong>{hasPlan ? 'Active plan available' : 'Create a plan'}</strong><span>Choose a payment category and set the fee.</span></div></li>
+          <li><UserPlus /><div><strong>Assign a membership</strong><span>Choose an active member, a plan and a start date.</span></div></li>
+          <li><CreditCard /><div><strong>Record payments</strong><span>Enter what the member paid and track the balance here.</span></div></li>
+        </ol>
+      </Card>}
+      {!memberId && !firstVisit && <div className="membership-views" role="group" aria-label="Filter memberships by status">
+        {Object.entries({ all: 'All', active: 'Active', expiring: 'Expiring soon', expired: 'Expired', scheduled: 'Scheduled', cancelled: 'Cancelled' }).map(([key, label]) =>
+          <Button variant="ghost" key={key} aria-pressed={status === key} onClick={() => setStatus(key)}>{label}</Button>)}
+      </div>}
+      {(records.isPending || (firstVisit && plans.isPending)) && <p role="status">Loading memberships...</p>}
+      {records.isError && <p role="alert">{errorText(records.error)} <Button variant="outline" onClick={() => void records.refetch()}>Retry</Button></p>}
+      {records.isSuccess && !rows.length && !firstVisit && (memberId ? <p>No plan has been assigned to this member yet.</p> :
+        <div className="membership-empty"><CalendarClock size={26} /><strong>No {status} memberships</strong>
+          <Button variant="outline" onClick={() => setStatus('all')}>Show all memberships</Button></div>)}
+    {rows.length > 0 && <TableContainer className="membership-records"><Table>
+      <TableCaption className="sr-only">Membership periods</TableCaption>
+      <TableHeader><TableRow>{!memberId && <TableHead>Member</TableHead>}<TableHead>Plan</TableHead><TableHead>Start</TableHead><TableHead>Expires</TableHead><TableHead>Status</TableHead><TableHead>Balance due</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
+      <TableBody>{rows.map((row) => <TableRow key={row.id}>
+        {!memberId && <TableCell><Link to={`/members/${row.memberId}`}>{row.memberName}</Link><small>{row.memberReference}</small></TableCell>}
+        <TableCell data-label="Plan">{row.planName}</TableCell><TableCell data-label="Start">{displayDate(row.startDate, dateFormat)}</TableCell><TableCell data-label="Expires">{displayDate(row.endDate, dateFormat)}</TableCell>
+        <TableCell data-label="Status"><Badge className="role" data-status={row.status}>{row.status}</Badge></TableCell>
+        <TableCell data-label="Balance due">{row.outstandingMinor ? money(row.outstandingMinor, row.currency) : row.totalMinor ? 'Paid' : 'No charge'}</TableCell>
+        <TableCell>{row.status !== 'cancelled' && <div className="actions">
+          {row.outstandingMinor > 0 && <Button variant="outline" onClick={() => setAction({ type: 'pay', record: row })}>Record payment</Button>}
+          <Button variant="outline" onClick={() => setAction({ type: 'renew', record: row })}>Renew</Button>
+          {['active', 'expiring'].includes(row.status) && <Button variant="outline" onClick={() => setAction({ type: 'change-plan', record: row })}>Change plan</Button>}
+          <Button variant="outline" onClick={() => setAction({ type: 'cancel', record: row })}>Cancel membership</Button>
+        </div>}</TableCell>
+      </TableRow>)}</TableBody>
+    </Table></TableContainer>}
     <More more={records.hasNextPage} pending={records.isFetchingNextPage} onClick={() => void records.fetchNextPage()} />
+    </>}
   </>;
-  return memberId ? <section>{controls}</section> : <main className="content">{controls}</main>;
+  return memberId ? <section>{controls}</section> : <main className="content memberships-page">{controls}</main>;
 }
 
 export function Payments({ memberId }: { memberId?: string }) {
@@ -272,31 +389,34 @@ export function Payments({ memberId }: { memberId?: string }) {
   });
   const rows = payments.data?.pages.flatMap((page) => page.data) ?? [];
   const content = <>
-    <h2>{memberId ? 'Payment history' : 'Payments'}</h2>
-    {!memberId && <form className="finance-filters" onSubmit={(event) => {
+    {memberId ? <h2>Payment history</h2> : <><h1>Payments</h1><p>Find a receipt to print it, issue a refund or void a payment. Record new payments in <Link to="/memberships">Memberships</Link>.</p></>}
+    {!memberId && <form key={JSON.stringify(filter)} className="finance-filters" onSubmit={(event) => {
       event.preventDefault();
       const entries = [...new FormData(event.currentTarget)].map(([key, value]) => [key, String(value).trim()] as const);
       setFilter(Object.fromEntries(entries.filter(([, value]) => value)));
     }}>
-      <label>Receipt number<input name="receipt" placeholder="GYM-REC-000001" /></label>
-      <label>Method<select name="method"><option value="">All</option>
+      <label>Receipt number<Input name="receipt" defaultValue={filter.receipt} placeholder="GYM-REC-000001" /></label>
+      <label>Method<NativeSelect name="method" defaultValue={filter.method}><option value="">All</option>
         {Object.entries(methods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>
-      <label>From<input name="from" type="date" /></label>
-      <label>To<input name="to" type="date" /></label>
-      <button>Apply filters</button>
+      </NativeSelect></label>
+      <label>From<Input name="from" defaultValue={filter.from} type="date" /></label>
+      <label>To<Input name="to" defaultValue={filter.to} type="date" /></label>
+      <Button variant="outline" type="submit">Apply filters</Button>
     </form>}
     {payments.isPending && <p role="status">Loading payments…</p>}
     {payments.isError && <p role="alert">{errorText(payments.error)}</p>}
-    {payments.isSuccess && !rows.length && <p>No payments match this view.</p>}
-    {rows.length > 0 && <div className="table-wrap"><table>
-      <caption className="sr-only">Recorded payments</caption>
-      <thead><tr><th>Receipt</th>{!memberId && <th>Member</th>}<th>Date</th><th>Method</th><th>Received</th><th>Reversed</th></tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.id}>
-        <td><Link to={`/payments/${row.id}`}>{row.receiptNumber}</Link></td>{!memberId && <td>{row.memberName}</td>}
-        <td>{displayDate(row.paymentDate, dateFormat)}</td><td>{methods[row.method]}</td><td>{money(row.amountMinor, row.currency)}</td><td>{money(row.adjustedMinor, row.currency)}</td>
-      </tr>)}</tbody>
-    </table></div>}
+    {payments.isSuccess && !rows.length && (Object.keys(filter).length ? <NoMatches subject="payments" reset={() => setFilter({})} /> :
+      <Guide title="No payments recorded" link={memberId ? undefined : ['/memberships', 'Open memberships']}>
+        {memberId ? 'Open the Membership tab and choose Record payment on a balance due. The receipt will appear here.' : 'Choose a membership with a balance due and select Record payment. Each payment creates a receipt here.'}
+      </Guide>)}
+    {rows.length > 0 && <TableContainer><Table>
+      <TableCaption className="sr-only">Recorded payments</TableCaption>
+      <TableHeader><TableRow><TableHead>Receipt</TableHead>{!memberId && <TableHead>Member</TableHead>}<TableHead>Date</TableHead><TableHead>Method</TableHead><TableHead>Received</TableHead><TableHead>Reversed</TableHead></TableRow></TableHeader>
+      <TableBody>{rows.map((row) => <TableRow key={row.id}>
+        <TableCell><Link to={`/payments/${row.id}`}>{row.receiptNumber}</Link></TableCell>{!memberId && <TableCell>{row.memberName}</TableCell>}
+        <TableCell>{displayDate(row.paymentDate, dateFormat)}</TableCell><TableCell>{methods[row.method]}</TableCell><TableCell>{money(row.amountMinor, row.currency)}</TableCell><TableCell>{money(row.adjustedMinor, row.currency)}</TableCell>
+      </TableRow>)}</TableBody>
+    </Table></TableContainer>}
     <More more={payments.hasNextPage} pending={payments.isFetchingNextPage} onClick={() => void payments.fetchNextPage()} />
   </>;
   return memberId ? <section>{content}</section> : <main className="content">{content}</main>;
@@ -336,7 +456,8 @@ export function PaymentReceipt({ admin }: { admin: boolean }) {
       }
     },
   });
-  const adjust = useMutation({
+  const adjust = useWriteMutation({
+    successMessage: action === 'refund' ? 'Payment refunded.' : 'Payment voided.',
     mutationFn: (values: { reason: string; amountMinor?: number }) => {
       const signature = JSON.stringify([action, values]);
       if (idempotency.current?.signature !== signature) idempotency.current = { signature, value: crypto.randomUUID() };
@@ -350,42 +471,43 @@ export function PaymentReceipt({ admin }: { admin: boolean }) {
     },
   });
   if (data.isPending) return <main className="content"><p role="status">Loading receipt…</p></main>;
-  if (data.isError) return <main className="content"><p role="alert">{errorText(data.error)}</p><Link to="/payments">Return to payments</Link></main>;
+  if (data.isError) return <RecordUnavailable title="Payment receipt" error={data.error} returnTo="/payments"
+    returnLabel="Back to payments" retry={() => void data.refetch()} />;
   const receipt = data.data;
   return <main className="content">
     <h1>{receipt.receiptNumber}</h1>
-    <section className="panel staff-form">
+    <Card as="section" className="staff-form">
       <h2>{receipt.memberName}</h2>
       <p>{receipt.planName} · {receipt.paymentDate}</p>
       <p>{methods[receipt.method]} · {money(receipt.amountMinor, receipt.currency)} received</p>
       <p>{money(receipt.adjustedMinor, receipt.currency)} reversed</p>
-      <label>Receipt layout<select value={layout} onChange={(event) => setLayout(event.target.value)}>
+      <label>Receipt layout<NativeSelect value={layout} onChange={(event) => setLayout(event.target.value)}>
         <option value="a4">A4</option><option value="thermal">80 mm thermal</option>
-      </select></label>
+      </NativeSelect></label>
       <div className="actions pagination">
-        <button disabled={documentRequest.isPending} onClick={() => documentRequest.mutate('download')}>Download PDF</button>
-        <button disabled={documentRequest.isPending} onClick={() => documentRequest.mutate('open')}>Open for printing</button>
+        <Button variant="outline" disabled={documentRequest.isPending} onClick={() => documentRequest.mutate('download')}>Download PDF</Button>
+        <Button variant="outline" disabled={documentRequest.isPending} onClick={() => documentRequest.mutate('open')}>Open for printing</Button>
       </div>
       {documentRequest.isError && <p role="alert">{isAxiosError(documentRequest.error) ? errorText(documentRequest.error) : documentRequest.error.message}</p>}
-    </section>
-    {admin && receipt.adjustedMinor < receipt.amountMinor && <section className="panel staff-form">
+    </Card>
+    {admin && receipt.adjustedMinor < receipt.amountMinor && <Card as="section" className="staff-form">
       <h2>Payment adjustments</h2>
-      {!action && <div className="actions"><button onClick={() => setAction('refund')}>Refund</button><button onClick={() => setAction('void')}>Void</button></div>}
+      {!action && <div className="actions"><Button variant="outline" onClick={() => setAction('refund')}>Refund</Button><Button variant="outline" onClick={() => setAction('void')}>Void</Button></div>}
       {action && <form key={action} onSubmit={(event) => {
         event.preventDefault();
         if (adjust.isPending) return;
         const values = new FormData(event.currentTarget);
         const amount = String(values.get('amount') ?? '');
-        adjust.mutate({ reason: String(values.get('reason')).trim(), ...(amount ? { amountMinor: Number(amount) } : {}) });
+        adjust.mutate({ reason: String(values.get('reason')).trim(), ...(amount ? { amountMinor: Math.round(Number(amount) * currencyScale(receipt.currency)) } : {}) });
       }}>
-        {action === 'refund' && <label>Amount (minor units)<input name="amount" type="number" min={1} max={receipt.amountMinor - receipt.adjustedMinor} defaultValue={receipt.amountMinor - receipt.adjustedMinor} /></label>}
-        <label>Reason *<textarea name="reason" minLength={3} maxLength={300} required /></label>
+        {action === 'refund' && <AmountField label="Refund amount" name="amount" currency={receipt.currency} positive max={receipt.amountMinor - receipt.adjustedMinor} value={receipt.amountMinor - receipt.adjustedMinor} />}
+        <label>Reason *<Textarea name="reason" minLength={3} maxLength={300} required /></label>
         {adjust.isError && <p role="alert">{errorText(adjust.error)}</p>}
         <div className="actions">
-          <button className="primary" disabled={adjust.isPending}>{action === 'refund' ? 'Confirm refund' : 'Confirm void'}</button>
-          <button type="button" disabled={adjust.isPending} onClick={() => { adjust.reset(); setAction(undefined); }}>Cancel</button>
+          <Button type="submit" disabled={adjust.isPending}>{action === 'refund' ? 'Confirm refund' : 'Confirm void'}</Button>
+          <Button variant="outline" type="button" disabled={adjust.isPending} onClick={() => { adjust.reset(); setAction(undefined); }}>Cancel</Button>
         </div>
       </form>}
-    </section>}
+    </Card>}
   </main>;
 }

@@ -1,7 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router';
+import { Guide, NoMatches } from './components/guide';
+import { RowEdit, RowDelete } from './components/ui/row-actions';
+import { useWriteMutation } from './use-write-mutation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { useState, type FormEvent } from 'react';
 import { api } from './config';
+import { TableContainer, Table, TableCaption, TableHeader, TableRow, TableHead, TableBody, TableCell } from './components/ui/table';
+import { NativeSelect } from './components/ui/native-select';
+import { Input } from './components/ui/input';
+import { Card } from './components/ui/card';
+import { Button } from './components/ui/button';
+import { Badge } from './components/ui/badge';
 
 type Category = {
   id: string; name: string; description?: string; isActive: boolean;
@@ -12,19 +22,18 @@ export function Categories({ kind, editable }: { kind: 'age' | 'payment'; editab
   const key = `${kind}-categories`;
   const cache = useQueryClient();
   const [editing, setEditing] = useState<Category | 'new'>();
-  const [message, setMessage] = useState('');
   const [search, setSearch] = useState('');
   const category = typeof editing === 'object' ? editing : undefined;
   const list = useQuery({
     queryKey: [key],
     queryFn: async () => (await api.get<{ data: Category[] }>(`/${key}`)).data.data,
   });
-  const save = useMutation({
+  const save = useWriteMutation({
+    successMessage: ({ id }) => id ? 'Category updated.' : 'Category created.',
     mutationFn: ({ id, values }: { id?: string; values: Record<string, unknown> }) =>
       id ? api.patch(`/${key}/${id}`, values) : api.post(`/${key}`, values),
     onSuccess: () => {
       setEditing(undefined);
-      setMessage('Category saved.');
       void cache.invalidateQueries({ queryKey: [key] });
       if (kind === 'age') {
         void cache.invalidateQueries({ queryKey: ['members'] });
@@ -34,7 +43,6 @@ export function Categories({ kind, editable }: { kind: 'age' | 'payment'; editab
   });
   function show(value: Category | 'new') {
     save.reset();
-    setMessage('');
     setEditing(value);
   }
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -63,51 +71,54 @@ export function Categories({ kind, editable }: { kind: 'age' | 'payment'; editab
   return <main className="content">
     <div className="page-heading">
       <h1>{kind === 'age' ? 'Age Categories' : 'Payment Categories'}</h1>
-      {editable && <button className="primary" disabled={save.isPending} onClick={() => show('new')}>Add category</button>}
+      {editable && <Button disabled={save.isPending} onClick={() => show('new')}>Add category</Button>}
     </div>
-    {message && <p role="status">{message}</p>}
     {error && <p role="alert">{typeof detail === 'string' ? detail : 'The category request could not be completed.'}</p>}
-    {editing && <section className="panel staff-form">
+    {editing && <Card as="section" className="staff-form">
       <h2>{category ? 'Edit category' : 'New category'}</h2>
       <form key={category?.id ?? 'new'} onSubmit={submit}>
-        <label>Name *<input name="name" required maxLength={100} pattern=".*\S.*" defaultValue={category?.name} /></label>
-        <label>Description<input name="description" maxLength={500} defaultValue={category?.description} /></label>
+        <label>Name *<Input name="name" required maxLength={100} pattern=".*\S.*" defaultValue={category?.name} /></label>
+        <label>Description<Input name="description" maxLength={500} defaultValue={category?.description} /></label>
         {kind === 'age' ? <>
-          <label>Minimum age *<input name="minAge" type="number" required min={0} max={150} defaultValue={category?.minAge} /></label>
-          <label>Maximum age (blank for no limit)<input name="maxAge" type="number" min={0} max={150} defaultValue={category?.maxAge ?? ''} /></label>
-          <label>Color *<input name="color" type="color" required defaultValue={category?.color ?? '#a3e635'} /></label>
+          <label>Minimum age *<Input name="minAge" type="number" required min={0} max={150} defaultValue={category?.minAge} /></label>
+          <label>Maximum age (blank for no limit)<Input name="maxAge" type="number" min={0} max={150} defaultValue={category?.maxAge ?? ''} /></label>
+          <label>Color *<Input name="color" type="color" required defaultValue={category?.color ?? '#a3e635'} /></label>
         </> : <>
-          <label>Duration *<input name="durationValue" type="number" required min={1} max={3650} defaultValue={category?.durationValue} /></label>
-          <label>Unit<select name="durationUnit" defaultValue={category?.durationUnit ?? 'months'}>
+          <label>Duration *<Input name="durationValue" type="number" required min={1} max={3650} defaultValue={category?.durationValue} /></label>
+          <label>Unit<NativeSelect name="durationUnit" defaultValue={category?.durationUnit ?? 'months'}>
             {['days', 'weeks', 'months', 'years'].map((unit) => <option key={unit}>{unit}</option>)}
-          </select></label>
+          </NativeSelect></label>
         </>}
         <div className="actions">
-          <button className="primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</button>
-          <button type="button" disabled={save.isPending} onClick={() => setEditing(undefined)}>Cancel</button>
+          <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>
+          <Button variant="outline" type="button" disabled={save.isPending} onClick={() => setEditing(undefined)}>Cancel</Button>
         </div>
       </form>
-    </section>}
-    <label className="staff-form">Search categories<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+    </Card>}
+    <label className="staff-form">Search categories<Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
     {list.isPending && <p role="status">Loading categories…</p>}
-    {list.isError && <button onClick={() => void list.refetch()}>Retry</button>}
-    {list.isSuccess && !visible.length && <p>No categories match your search.</p>}
-    {visible.length > 0 && <div className="table-wrap"><table>
-      <caption className="sr-only">Configured categories</caption>
-      <thead><tr><th>Name</th><th>{kind === 'age' ? 'Age range' : 'Duration'}</th><th>Status</th>{editable && <th>Actions</th>}</tr></thead>
-      <tbody>{visible.map((row) => <tr key={row.id}>
-        <td>{row.name}</td>
-        <td>{kind === 'age' ? row.maxAge === null ? `${row.minAge} and above` : `${row.minAge}–${row.maxAge}`
-          : `${row.durationValue} ${row.durationUnit}`}</td>
-        <td>{row.isActive ? 'Active' : 'Archived'}</td>
-        {editable && <td><div className="actions">
-          <button disabled={save.isPending} onClick={() => show(row)}>Edit</button>
-          <button disabled={save.isPending} onClick={() => {
-            if (row.isActive && !window.confirm(`Archive ${row.name}?`)) return;
-            save.mutate({ id: row.id, values: { isActive: !row.isActive } });
-          }}>{row.isActive ? 'Archive' : 'Restore'}</button>
-        </div></td>}
-      </tr>)}</tbody>
-    </table></div>}
+    {list.isError && <Button variant="outline" onClick={() => void list.refetch()}>Retry</Button>}
+    {list.isSuccess && !visible.length && !editing && (search.trim() ? <NoMatches subject="categories" reset={() => setSearch('')} /> :
+      kind === 'age' ? <Guide title="Group members by age">Choose Add category and enter an age range, such as 18 to 25. Members are grouped by date of birth for reports and training filters.</Guide> :
+      <Guide title="Set the length of a membership">Choose Add category to define a billing period, such as one month. Then use that category in a membership plan to set the price.</Guide>)}
+    {kind === 'payment' && !!visible.length && !editing && <p>Choose a category when creating a <Link to="/membership-plans">membership plan</Link> to set its duration.</p>}
+    {visible.length > 0 && <TableContainer><Table>
+      <TableCaption className="sr-only">Configured categories</TableCaption>
+      <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>{kind === 'age' ? 'Age range' : 'Duration'}</TableHead><TableHead>Status</TableHead>{editable && <TableHead>Actions</TableHead>}</TableRow></TableHeader>
+      <TableBody>{visible.map((row) => <TableRow key={row.id}>
+        <TableCell>{row.name}</TableCell>
+        <TableCell>{kind === 'age' ? row.maxAge === null ? `${row.minAge} and above` : `${row.minAge}–${row.maxAge}`
+          : `${row.durationValue} ${row.durationUnit}`}</TableCell>
+        <TableCell><Badge data-status={row.isActive ? 'active' : 'archived'}>{row.isActive ? 'Active' : 'Archived'}</Badge></TableCell>
+        {editable && <TableCell><div className="actions">
+          <RowEdit name={row.name} disabled={save.isPending} onClick={() => show(row)} />
+          {row.isActive
+            ? <RowDelete name={row.name}
+                description="The category will move to Archived. You can restore it later."
+                disabled={save.isPending} onConfirm={() => save.mutate({ id: row.id, values: { isActive: false } })} />
+            : <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate({ id: row.id, values: { isActive: true } })}>Restore</Button>}
+        </div></TableCell>}
+      </TableRow>)}</TableBody>
+    </Table></TableContainer>}
   </main>;
 }

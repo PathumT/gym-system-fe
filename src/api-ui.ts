@@ -49,7 +49,9 @@ export function usePages<T>(path: string, filters?: Record<string, string | bool
 
 export function requestError(error: unknown) {
   if (isAxiosError(error)) {
-    const problem = error.response?.data;
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') return 'The API took too long to respond. Check the backend connection and try again.';
+    if (!error.response) return 'The API is unreachable. Check that the backend is running and the frontend API URL is correct.';
+    const problem = error.response.data;
     if (Array.isArray(problem?.errors) && problem.errors.length) return problem.errors.join('. ');
     if (typeof problem?.message === 'string') return problem.message;
   }

@@ -1,3 +1,6 @@
+import { Guide, NoMatches } from './components/guide';
+import { useWriteMutation } from './use-write-mutation';
+import { RecordUnavailable } from './components/record-unavailable';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -5,6 +8,12 @@ import { api } from './config';
 import type { Product } from './inventory';
 import { price, requestError as inventoryError, useBusinessDefaults, usePages } from './api-ui';
 import { PrivateImage } from './media';
+import { Textarea } from './components/ui/textarea';
+import { TableContainer, Table, TableCaption, TableHeader, TableRow, TableHead, TableBody, TableCell } from './components/ui/table';
+import { Card } from './components/ui/card';
+import { Button } from './components/ui/button';
+import { NativeSelect } from './components/ui/native-select';
+import { Input } from './components/ui/input';
 
 type Customer = { id: string; name: string; reference: string };
 type CartLine = { product: Product; quantity: number };
@@ -59,7 +68,8 @@ export function PointOfSale() {
     mutationFn: async (reference: string) => (await api.get<{ data: Customer }>('/sales/customers', { params: { reference } })).data.data,
     onSuccess: setCustomer,
   });
-  const complete = useMutation({
+  const complete = useWriteMutation({
+    successMessage: 'Sale completed successfully.',
     mutationFn: async () => {
       const body = {
         items: cart.map(({ product, quantity }) => ({ productId: product.id, quantity })),
@@ -69,10 +79,10 @@ export function PointOfSale() {
       if (transaction.current?.signature !== signature) transaction.current = { signature, key: crypto.randomUUID() };
       return (await api.post<{ data: Sale }>('/sales', body, { headers: { 'Idempotency-Key': transaction.current.key } })).data.data;
     },
-    onSuccess: (sale) => {
+    onSuccess: () => {
       setCart([]);
       for (const key of ['/products', '/sales', '/inventory/stock-movements']) void cache.invalidateQueries({ queryKey: [key] });
-      navigate(`/sales/${sale.id}`);
+      navigate('/sales', { replace: true });
     },
   });
   const products = inventory.data?.pages.flatMap((page) => page.data) ?? [];
@@ -80,67 +90,72 @@ export function PointOfSale() {
     <h1>New Sale</h1>
     <div className="pos-layout">
       <section>
-        <form className="finance-filters" onSubmit={(event) => {
+        <form key={search} className="finance-filters" onSubmit={(event) => {
           event.preventDefault();
           setSearch(String(new FormData(event.currentTarget).get('search')).trim());
         }}>
-          <label>Product name<input name="search" type="search" maxLength={120} /></label>
-          <label>Category<select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+          <label>Product name<Input name="search" defaultValue={search} type="search" maxLength={120} /></label>
+          <label>Category<NativeSelect value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
             <option value="">All categories</option>
             {categories.data?.pages.flatMap((page) => page.data).filter(({ isActive }) => isActive)
               .map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select></label>
-          <button>Search</button>
+          </NativeSelect></label>
+          <Button variant="outline" type="submit">Search</Button>
         </form>
-        {categories.hasNextPage && <button disabled={categories.isFetchingNextPage} onClick={() => void categories.fetchNextPage()}>Load more categories</button>}
+        {categories.hasNextPage && <Button variant="outline" disabled={categories.isFetchingNextPage} onClick={() => void categories.fetchNextPage()}>Load more categories</Button>}
         <form className="finance-filters" onSubmit={(event) => {
           event.preventDefault();
           const form = event.currentTarget;
           barcode.mutate(String(new FormData(form).get('barcode')).trim(), { onSuccess: () => form.reset() });
         }}>
-          <label>Barcode<input name="barcode" maxLength={80} required /></label>
-          <button disabled={barcode.isPending || complete.isPending}>Add barcode</button>
+          <label>Barcode<Input name="barcode" maxLength={80} required /></label>
+          <Button variant="outline" type="submit" disabled={barcode.isPending || complete.isPending}>Add barcode</Button>
         </form>
         {barcode.isError && <p role="alert">{barcode.error.message}</p>}
         {inventory.isError && <p role="alert">{inventoryError(inventory.error)}</p>}
         {inventory.isPending && <p role="status">Loading products…</p>}
-        {inventory.isSuccess && !products.length && <p>No products match this search.</p>}
-        <div className="program-list">{products.map((product) => <article key={product.id} className="panel">
+        {inventory.isSuccess && !products.length && (search || categoryId ? <NoMatches subject="products" reset={() => { setSearch(''); setCategoryId(''); }} /> :
+          <Guide title="Prepare products for checkout" link={['/inventory/stock', 'Manage stock']}
+            actions={<Button asChild><Link to="/products">Open products</Link></Button>}>
+            Add an active product and record its opening stock. Items available for sale will appear here.
+          </Guide>)}
+        {products.length > 0 && products.every((product) => !product.quantity) && <p>These products are out of stock. <Link to="/inventory/stock">Record stock</Link></p>}
+        <div className="program-list">{products.map((product) => <Card as="article" key={product.id}>
           <PrivateImage route={`/products/${product.id}/image`} alt={product.name} enabled={Boolean(product.hasImage)} className="product-image" />
           <h2>{product.name}</h2><p>{product.sku} · {product.quantity} in stock</p><p>{price(product.priceMinor, currency)}</p>
-          <button disabled={!product.quantity || complete.isPending || cart.length >= 30}
-            onClick={() => add(product)}>Add to cart</button>
-        </article>)}</div>
-        {inventory.hasNextPage && <button className="pagination" disabled={inventory.isFetchingNextPage} onClick={() => void inventory.fetchNextPage()}>Load more products</button>}
+          <Button variant="outline" disabled={!product.quantity || complete.isPending || cart.length >= 30}
+            onClick={() => add(product)}>Add to cart</Button>
+        </Card>)}</div>
+        {inventory.hasNextPage && <Button variant="outline" className="pagination" disabled={inventory.isFetchingNextPage} onClick={() => void inventory.fetchNextPage()}>Load more products</Button>}
       </section>
-      <section className="panel">
+      <Card as="section">
         <h2>Cart</h2>
         <form onSubmit={(event) => {
           event.preventDefault();
           lookup.mutate(String(new FormData(event.currentTarget).get('member')).trim());
         }}>
-          <label>Optional member ID<input name="member" placeholder="GYM-M000001" /></label>
-          <button disabled={lookup.isPending || complete.isPending}>Find member</button>
+          <label>Optional member ID<Input name="member" placeholder="GYM-M000001" /></label>
+          <Button variant="outline" type="submit" disabled={lookup.isPending || complete.isPending}>Find member</Button>
         </form>
         <p>{customer ? `${customer.name} · ${customer.reference}` : 'Walk-in customer'}</p>
-        {customer && <button disabled={complete.isPending} onClick={() => setCustomer(undefined)}>Use walk-in customer</button>}
+        {customer && <Button variant="outline" disabled={complete.isPending} onClick={() => setCustomer(undefined)}>Use walk-in customer</Button>}
         {lookup.isError && <p role="alert">{inventoryError(lookup.error)}</p>}
-        {!cart.length && <p>Your cart is empty.</p>}
+        {!cart.length && <p>Choose Add to cart on a product or scan its barcode to begin.</p>}
         <form className="pagination" onSubmit={(event) => { event.preventDefault(); if (!complete.isPending) complete.mutate(); }}>
           <fieldset disabled={complete.isPending}>
             <legend>Checkout</legend>
             {cart.map(({ product, quantity }) => <div key={product.id} className="cart-item">
-              <label>{product.name}<input type="number" min={1} max={Math.min(1000, product.quantity)} required
+              <label>{product.name}<Input type="number" min={1} max={Math.min(1000, product.quantity)} required
                 value={quantity || ''} onChange={(event) => setCart((lines) => lines.map((line) =>
                   line.product.id === product.id ? { ...line, quantity: Number(event.target.value) } : line))} /></label>
-              <button type="button" onClick={() => setCart((lines) => lines.filter((line) => line.product.id !== product.id))}>Remove</button>
+              <Button variant="outline" type="button" onClick={() => setCart((lines) => lines.filter((line) => line.product.id !== product.id))}>Remove</Button>
             </div>)}
-            <label>Discount (minor units)<input type="number" min={0} max={cartSubtotal} value={discount}
+            <label>Discount (minor units)<Input type="number" min={0} max={cartSubtotal} value={discount}
               onChange={(event) => setDiscount(Number(event.target.value))} /></label>
-            <label>Payment method<select value={method} onChange={(event) => { setMethod(event.target.value); setReceived(''); }}>
+            <label>Payment method<NativeSelect value={method} onChange={(event) => { setMethod(event.target.value); setReceived(''); }}>
               {methods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select></label>
-            <label>Received (minor units)<input type="number" min={total} max={method === 'cash' ? undefined : total}
+            </NativeSelect></label>
+            <label>Received (minor units)<Input type="number" min={total} max={method === 'cash' ? undefined : total}
               value={received} placeholder={String(total)} onChange={(event) => setReceived(event.target.value)} /></label>
             <dl className="member-details">
               <div><dt>Subtotal</dt><dd>{price(cartSubtotal, currency)}</dd></div>
@@ -151,40 +166,43 @@ export function PointOfSale() {
             </dl>
             {complete.isError && <p role="alert">{inventoryError(complete.error)}</p>}
             {options.isError && <p role="alert">{inventoryError(options.error)}</p>}
-            <button className="primary" disabled={!cart.length || !options.isSuccess || complete.isPending}>
+            <Button type="submit" disabled={!cart.length || !options.isSuccess || complete.isPending}>
               {complete.isPending ? 'Completing sale…' : 'Complete sale'}
-            </button>
+            </Button>
           </fieldset>
         </form>
-      </section>
+      </Card>
     </div>
   </main>;
 }
 
 export function SalesHistory() {
+  const filtersForm = useRef<HTMLFormElement>(null);
   const [filters, setFilters] = useState<Record<string, string>>({});
   const sales = usePages<Sale>('/sales', filters);
   const rows = sales.data?.pages.flatMap((page) => page.data) ?? [];
   return <main className="content">
-    <div className="page-heading"><h1>Sales History</h1><Link className="button primary" to="/sales/new">New sale</Link></div>
-    <form className="finance-filters" onSubmit={(event) => {
+    <div className="page-heading"><h1>Sales History</h1><Button asChild><Link to="/sales/new">New sale</Link></Button></div>
+    <form ref={filtersForm} className="finance-filters" onSubmit={(event) => {
       event.preventDefault();
       setFilters(Object.fromEntries([...new FormData(event.currentTarget)].filter(([, value]) => value).map(([key, value]) => [key, String(value).trim()])));
     }}>
-      <label>Invoice number<input name="invoice" placeholder="GYM-INV-000001" /></label>
-      <label>From<input name="from" type="date" /></label><label>To<input name="to" type="date" /></label><button>Apply filters</button>
+      <label>Invoice number<Input name="invoice" placeholder="GYM-INV-000001" /></label>
+      <label>From<Input name="from" type="date" /></label><label>To<Input name="to" type="date" /></label><Button variant="outline" type="submit">Apply filters</Button>
     </form>
     {sales.isError && <p role="alert">{inventoryError(sales.error)}</p>}
     {sales.isPending && <p role="status">Loading sales…</p>}
-    {sales.isSuccess && !rows.length && <p>No sales match this view.</p>}
-    {rows.length > 0 && <div className="table-wrap"><table>
-      <caption className="sr-only">Completed sales and reversals</caption>
-      <thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Total</th><th>Refunds</th><th>Status</th></tr></thead>
-      <tbody>{rows.map((sale) => <tr key={sale.id}><td><Link to={`/sales/${sale.id}`}>{sale.invoiceNumber}</Link></td>
-        <td>{sale.saleDate}</td><td>{sale.customerName}</td><td>{price(sale.totalMinor, sale.currency)}</td>
-        <td>{price(sale.refundedMinor, sale.currency)}</td><td>{sale.status}</td></tr>)}</tbody>
-    </table></div>}
-    {sales.hasNextPage && <button className="pagination" disabled={sales.isFetchingNextPage} onClick={() => void sales.fetchNextPage()}>Load more</button>}
+    {sales.isSuccess && !rows.length && (Object.keys(filters).length ?
+      <NoMatches subject="sales" reset={() => { setFilters({}); filtersForm.current?.reset(); }} /> :
+      <Guide title="Find invoices and manage returns" link={['/products', 'Check products']}>Choose New sale to sell products. Completed sales appear here. Open an invoice to print it, return items or cancel the sale.</Guide>)}
+    {rows.length > 0 && <TableContainer><Table>
+      <TableCaption className="sr-only">Completed sales and reversals</TableCaption>
+      <TableHeader><TableRow><TableHead>Invoice</TableHead><TableHead>Date</TableHead><TableHead>Customer</TableHead><TableHead>Total</TableHead><TableHead>Refunds</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+      <TableBody>{rows.map((sale) => <TableRow key={sale.id}><TableCell><Link to={`/sales/${sale.id}`}>{sale.invoiceNumber}</Link></TableCell>
+        <TableCell>{sale.saleDate}</TableCell><TableCell>{sale.customerName}</TableCell><TableCell>{price(sale.totalMinor, sale.currency)}</TableCell>
+        <TableCell>{price(sale.refundedMinor, sale.currency)}</TableCell><TableCell>{sale.status}</TableCell></TableRow>)}</TableBody>
+    </Table></TableContainer>}
+    {sales.hasNextPage && <Button variant="outline" className="pagination" disabled={sales.isFetchingNextPage} onClick={() => void sales.fetchNextPage()}>Load more</Button>}
   </main>;
 }
 
@@ -197,7 +215,8 @@ export function SaleDetail({ admin }: { admin: boolean }) {
   const layout = selectedLayout || receiptLayout;
   const transaction = useRef<{ signature: string; key: string } | undefined>(undefined);
   const sales = useQuery({ queryKey: ['sale', id], queryFn: async () => (await api.get<{ data: Sale }>(`/sales/${id}`)).data.data });
-  const adjust = useMutation({
+  const adjust = useWriteMutation({
+    successMessage: mode === 'cancel' ? 'Sale cancelled.' : 'Return recorded.',
     mutationFn: (body: Record<string, unknown>) => {
       const signature = JSON.stringify([mode, body]);
       if (transaction.current?.signature !== signature) transaction.current = { signature, key: crypto.randomUUID() };
@@ -231,26 +250,27 @@ export function SaleDetail({ admin }: { admin: boolean }) {
     },
   });
   if (sales.isPending) return <main className="content"><p role="status">Loading sale…</p></main>;
-  if (sales.isError) return <main className="content"><p role="alert">{inventoryError(sales.error)}</p></main>;
+  if (sales.isError) return <RecordUnavailable title="Sale" error={sales.error} returnTo="/sales"
+    returnLabel="Back to sales" retry={() => void sales.refetch()} />;
   const sale = sales.data;
   const eligible = !['cancelled', 'returned'].includes(sale.status);
   return <main className="content">
-    <div className="page-heading"><h1>{sale.invoiceNumber}</h1><Link className="button" to="/sales">Sales history</Link></div>
-    <section className="panel staff-form">
+    <div className="page-heading"><h1>{sale.invoiceNumber}</h1><Button asChild variant="outline"><Link to="/sales">Sales history</Link></Button></div>
+    <Card as="section" className="staff-form">
       <h2>{sale.customerName}</h2><p>{sale.saleDate} · {sale.status}</p>
       <ul>{sale.items.map((item) => <li key={item.productId}>{item.quantity} × {item.name} · {price(item.totalMinor, sale.currency)}</li>)}</ul>
       <p>Total {price(sale.totalMinor, sale.currency)} · Change {price(sale.changeMinor, sale.currency)} · Refunded {price(sale.refundedMinor, sale.currency)}</p>
-      <label>Invoice layout<select value={layout} onChange={(event) => setLayout(event.target.value)}>
+      <label>Invoice layout<NativeSelect value={layout} onChange={(event) => setLayout(event.target.value)}>
         <option value="a4">A4</option><option value="thermal">80 mm thermal</option>
-      </select></label>
-      <div className="actions pagination"><button disabled={invoice.isPending} onClick={() => invoice.mutate(false)}>Download PDF</button>
-        <button disabled={invoice.isPending} onClick={() => invoice.mutate(true)}>Open for printing</button></div>
+      </NativeSelect></label>
+      <div className="actions pagination"><Button variant="outline" disabled={invoice.isPending} onClick={() => invoice.mutate(false)}>Download PDF</Button>
+        <Button variant="outline" disabled={invoice.isPending} onClick={() => invoice.mutate(true)}>Open for printing</Button></div>
       {invoice.isError && <p role="alert">{invoice.error.message}</p>}
-    </section>
-    {eligible && <section className="panel staff-form">
+    </Card>
+    {eligible && <Card as="section" className="staff-form">
       <h2>Returns and cancellation</h2>
-      {!mode && <div className="actions"><button onClick={() => setMode('return')}>Return products</button>
-        {admin && <button onClick={() => setMode('cancel')}>Cancel sale</button>}</div>}
+      {!mode && <div className="actions"><Button variant="outline" onClick={() => setMode('return')}>Return products</Button>
+        {admin && <Button variant="outline" onClick={() => setMode('cancel')}>Cancel sale</Button>}</div>}
       {mode && <form key={mode} onSubmit={(event) => {
         event.preventDefault();
         if (adjust.isPending) return;
@@ -264,18 +284,18 @@ export function SaleDetail({ admin }: { admin: boolean }) {
         {mode === 'return' && sale.items.map((item) => {
           const available = item.quantity - (sale.returnedQuantities[item.productId] ?? 0);
           return available > 0 && <fieldset key={item.productId}><legend>{item.name}</legend>
-            <label>Return quantity<input name={`quantity-${item.productId}`} type="number" min={0} max={available} defaultValue={0} /></label>
-            <label className="check"><input type="checkbox" name={`restock-${item.productId}`} defaultChecked /> Restock eligible items</label>
+            <label>Return quantity<Input name={`quantity-${item.productId}`} type="number" min={0} max={available} defaultValue={0} /></label>
+            <label className="check"><Input type="checkbox" name={`restock-${item.productId}`} defaultChecked /> Restock eligible items</label>
           </fieldset>;
         })}
         {mode === 'cancel' && <p>Cancellation reverses any remaining balance and restocks eligible batches.</p>}
-        <label>Reason *<textarea name="reason" required minLength={3} maxLength={300} /></label>
+        <label>Reason *<Textarea name="reason" required minLength={3} maxLength={300} /></label>
         {adjust.isError && <p role="alert">{inventoryError(adjust.error)}</p>}
         <div className="actions">
-          <button className="primary" disabled={adjust.isPending}>{mode === 'cancel' ? 'Confirm cancellation' : 'Confirm return'}</button>
-          <button type="button" disabled={adjust.isPending} onClick={() => { adjust.reset(); setMode(undefined); }}>Back</button>
+          <Button type="submit" disabled={adjust.isPending}>{mode === 'cancel' ? 'Confirm cancellation' : 'Confirm return'}</Button>
+          <Button variant="outline" type="button" disabled={adjust.isPending} onClick={() => { adjust.reset(); setMode(undefined); }}>Back</Button>
         </div>
       </form>}
-    </section>}
+    </Card>}
   </main>;
 }

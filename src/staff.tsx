@@ -1,9 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Guide, NoMatches } from './components/guide';
+import { RowEdit } from './components/ui/row-actions';
+import { useWriteMutation } from './use-write-mutation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
-import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
 import { useState, type FormEvent } from 'react';
-import { api, auth } from './config';
-import { NoticePreferences } from './settings';
+import { api } from './config';
+import { TableContainer, Table, TableCaption, TableHeader, TableRow, TableHead, TableBody, TableCell } from './components/ui/table';
+import { NativeSelect } from './components/ui/native-select';
+import { Input } from './components/ui/input';
+import { Card } from './components/ui/card';
+import { Button } from './components/ui/button';
+import { Badge } from './components/ui/badge';
+import { ConfirmAction } from './components/ui/alert-dialog';
 
 const roleLabels: Record<string, string> = {
   administrator: 'Administrator',
@@ -12,7 +20,7 @@ const roleLabels: Record<string, string> = {
   cashier: 'Inventory Manager / Cashier',
 };
 
-type StaffRow = { id: string; email: string; displayName: string; role: string; isActive: boolean };
+type StaffRow = { id: string; email: string; displayName: string; role?: string; isActive: boolean };
 
 function errorMessage(error: unknown) {
   return isAxiosError<{ message?: string }>(error)
@@ -24,7 +32,6 @@ export function StaffDirectory() {
   const [cursors, setCursors] = useState<string[]>([]);
   const [selected, setSelected] = useState<StaffRow | undefined>();
   const [showForm, setShowForm] = useState(false);
-  const [message, setMessage] = useState('');
   const cache = useQueryClient();
   const cursor = cursors.at(-1);
   const directory = useQuery({
@@ -33,27 +40,26 @@ export function StaffDirectory() {
       '/users', { params: { cursor } },
     )).data,
   });
-  const save = useMutation({
+  const save = useWriteMutation({
+    successMessage: selected ? 'Staff member updated.' : 'Staff member created.',
     mutationFn: async (values: { displayName: string; role: string; email?: string }) => {
       if (selected) await api.patch(`/users/${selected.id}`, values);
       else await api.post('/users', values);
     },
     onSuccess: () => {
-      setMessage(selected ? 'Staff account updated.' : 'Staff account created. The user can set their password with the reset link on the sign-in page.');
       setShowForm(false);
       void cache.invalidateQueries({ queryKey: ['staff-directory'] });
     },
   });
-  const status = useMutation({
+  const status = useWriteMutation({
+    successMessage: 'Staff member status updated.',
     mutationFn: (row: StaffRow) => api.patch(`/users/${row.id}/status`, { isActive: !row.isActive }),
     onSuccess: () => {
-      setMessage('Staff access updated.');
       void cache.invalidateQueries({ queryKey: ['staff-directory'] });
     },
   });
   function open(row?: StaffRow) {
     setSelected(row);
-    setMessage('');
     save.reset();
     setShowForm(true);
   }
@@ -68,111 +74,49 @@ export function StaffDirectory() {
     });
   }
   return <main className="content">
-    <div className="page-heading"><h1>User Management</h1><button className="primary" disabled={save.isPending} onClick={() => open()}>Add staff</button></div>
-    {message && <p role="status">{message}</p>}
+    <div className="page-heading"><h1>Staff Directory</h1><Button disabled={save.isPending} onClick={() => open()}>Add staff</Button></div>
     {status.isError && <p role="alert">{errorMessage(status.error)}</p>}
-    {showForm && <section className="panel staff-form" aria-labelledby="staff-form-title">
-      <h2 id="staff-form-title">{selected ? 'Edit staff account' : 'Create staff account'}</h2>
+    {showForm && <Card as="section" className="staff-form" aria-labelledby="staff-form-title">
+      <h2 id="staff-form-title">{selected ? 'Edit Staff record' : 'Create Staff record'}</h2>
       <form key={selected?.id ?? 'new'} onSubmit={submit}>
-        {!selected && <label>Email<input name="email" type="email" required /></label>}
-        <label>Name<input name="displayName" defaultValue={selected?.displayName} maxLength={100} pattern=".*\S.*" required /></label>
-        <label>Role<select name="role" defaultValue={selected?.role || 'receptionist'}>
+        {!selected && <label>Email<Input name="email" type="email" required /></label>}
+        <label>Name<Input name="displayName" defaultValue={selected?.displayName} maxLength={100} pattern=".*\S.*" required /></label>
+        <label>Role<NativeSelect name="role" required defaultValue={selected?.role || 'receptionist'}>
+          <option value="" disabled>Select a staff role</option>
           {Object.entries(roleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select></label>
+        </NativeSelect></label>
         {save.isError && <p role="alert">{errorMessage(save.error)}</p>}
         <div className="actions">
-          <button className="primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</button>
-          <button type="button" disabled={save.isPending} onClick={() => setShowForm(false)}>Cancel</button>
+          <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>
+          <Button variant="outline" type="button" disabled={save.isPending} onClick={() => setShowForm(false)}>Cancel</Button>
         </div>
       </form>
-    </section>}
+    </Card>}
     {directory.isPending && <p role="status">Loading staff…</p>}
-    {directory.isError && <p role="alert">{errorMessage(directory.error)} <button onClick={() => void directory.refetch()}>Retry</button></p>}
-    {directory.data?.data.length === 0 && <p>No staff accounts on this page.</p>}
-    {Boolean(directory.data?.data.length) && <div className="table-wrap"><table>
-      <caption className="sr-only">Staff accounts</caption>
-      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody>{directory.data?.data.map((row) => <tr key={row.id}>
-        <td>{row.displayName}</td><td>{row.email}</td><td>{roleLabels[row.role]}</td><td>{row.isActive ? 'Active' : 'Inactive'}</td>
-        <td><div className="actions">
-          <button disabled={save.isPending} onClick={() => open(row)}>Edit</button>
-          <button disabled={status.isPending} onClick={() => {
-            if (window.confirm(`${row.isActive ? 'Deactivate' : 'Activate'} ${row.displayName}?`)) status.mutate(row);
-          }}>{row.isActive ? 'Deactivate' : 'Activate'}</button>
-        </div></td>
-      </tr>)}</tbody>
-    </table></div>}
+    {directory.isError && <p role="alert">{errorMessage(directory.error)} <Button variant="outline" onClick={() => void directory.refetch()}>Retry</Button></p>}
+    {directory.data?.data.length === 0 && !showForm && (cursor ?
+      <NoMatches subject="staff records" reset={() => setCursors([])} /> :
+      <Guide title="Set up your team">Choose Add staff to save a name, email and role. Active trainers can be selected when you register or edit a member.</Guide>)}
+    {Boolean(directory.data?.data.length) && <TableContainer><Table>
+      <TableCaption className="sr-only">Staff records</TableCaption>
+      <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Role</TableHead><TableHead>Status</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
+      <TableBody>{directory.data?.data.map((row) => <TableRow key={row.id}>
+        <TableCell>{row.displayName}</TableCell><TableCell>{row.email}</TableCell><TableCell>{row.role ? roleLabels[row.role] : 'Unassigned'}</TableCell>
+        <TableCell><Badge data-status={row.isActive ? 'active' : 'inactive'}>{row.isActive ? 'Active' : 'Inactive'}</Badge></TableCell>
+        <TableCell><div className="actions">
+          <RowEdit name={row.displayName} disabled={save.isPending} onClick={() => open(row)} />
+          <ConfirmAction label={row.isActive ? 'Deactivate' : 'Activate'} title={`${row.isActive ? 'Deactivate' : 'Activate'} ${row.displayName}?`}
+            description={row.isActive ? 'This marks the staff account as inactive.' : 'This marks the staff account as active.'}
+            destructive={row.isActive} disabled={status.isPending} onConfirm={() => status.mutate(row)} />
+        </div></TableCell>
+      </TableRow>)}</TableBody>
+    </Table></TableContainer>}
     {directory.data && <div className="actions pagination">
-      <button disabled={!cursors.length} onClick={() => setCursors(cursors.slice(0, -1))}>Previous</button>
-      <button disabled={!directory.data.pagination.nextCursor} onClick={() => {
+      <Button variant="outline" disabled={!cursors.length} onClick={() => setCursors(cursors.slice(0, -1))}>Previous</Button>
+      <Button variant="outline" disabled={!directory.data.pagination.nextCursor} onClick={() => {
         const next = directory.data.pagination.nextCursor;
         if (next) setCursors([...cursors, next]);
-      }}>Next</button>
+      }}>Next</Button>
     </div>}
-  </main>;
-}
-
-export function Account({ name, email }: { name: string; email: string }) {
-  const [message, setMessage] = useState('');
-  const cache = useQueryClient();
-  const profile = useMutation({
-    mutationFn: (displayName: string) => api.patch('/auth/me', { displayName }),
-    onSuccess: () => { void cache.invalidateQueries({ queryKey: ['staff'] }); },
-  });
-  const password = useMutation({
-    mutationFn: async ({ current, next }: { current: string; next: string }) => {
-      const user = auth?.currentUser;
-      if (!user?.email) throw new Error('Session unavailable');
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
-      await updatePassword(user, next);
-    },
-  });
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (password.isPending) return;
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const next = String(data.get('next'));
-    setMessage('');
-    if (next !== data.get('confirmation')) {
-      setMessage('New passwords must match.');
-      return;
-    }
-    try {
-      await password.mutateAsync({ current: String(data.get('current')), next });
-      form.reset();
-      setMessage('Password updated.');
-    } catch {
-      setMessage('The password could not be changed. Check your current password and try again.');
-    }
-  }
-  return <main className="content">
-    <h1>Account</h1>
-    <section className="panel staff-form">
-      <h2>Staff profile</h2>
-      <p>{email}</p>
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        if (profile.isPending) return;
-        const form = new FormData(event.currentTarget);
-        profile.mutate(String(form.get('displayName')).trim());
-      }}>
-        <label>Display name *<input name="displayName" defaultValue={name} maxLength={100} required /></label>
-        {profile.isError && <p role="alert">{errorMessage(profile.error)}</p>}
-        {profile.isSuccess && <p role="status">Profile saved.</p>}
-        <button className="primary" disabled={profile.isPending}>Save profile</button>
-      </form>
-    </section>
-    <section className="panel staff-form">
-      <h2>Change password</h2>
-      <form onSubmit={(event) => void submit(event)}>
-        <label>Current password<input type="password" name="current" autoComplete="current-password" required /></label>
-        <label>New password<input type="password" name="next" autoComplete="new-password" minLength={8} required /></label>
-        <label>Confirm password<input type="password" name="confirmation" autoComplete="new-password" minLength={8} required /></label>
-        {message && <p role="status">{message}</p>}
-        <button className="primary" disabled={password.isPending}>{password.isPending ? 'Saving…' : 'Change password'}</button>
-      </form>
-    </section>
-    <NoticePreferences />
   </main>;
 }
